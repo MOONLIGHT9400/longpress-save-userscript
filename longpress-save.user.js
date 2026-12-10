@@ -2,7 +2,7 @@
 // @name         Long-Press Save & Copy · กดค้างเพื่อบันทึกรูป/คัดลอก
 // @name:th      กดค้างเพื่อบันทึกรูป / คัดลอกข้อความ
 // @namespace    longpress-save-copy
-// @version      1.4.3
+// @version      1.4.4
 // @description  Press and hold on an image, canvas, CSS background or text to save or copy it. Works on pages that block right-click, selection and copying.
 // @description:th กดค้างที่รูปหรือข้อความเพื่อบันทึกรูป คัดลอกรูป คัดลอกลิงก์ หรือคัดลอกข้อความ ใช้ได้แม้เว็บปิดคลิกขวา ปิดการเลือกข้อความ หรือบล็อกการคัดลอก + เพิ่มแผงดาวน์โหลดวิดีโอ Douyin ทีละหลายคลิป (ทำงานเฉพาะบน douyin.com / iesdouyin.com)
 // @homepageURL  https://github.com/MOONLIGHT9400/longpress-save-userscript
@@ -42,6 +42,8 @@
  *  - กด "ดึงรายการทั้งหมด" ติ๊กเลือกตอน แล้วกด "ดาวน์โหลดที่เลือก"
  *  - ดึงรายการครบอัตโนมัติ (v1.4.3): ถ้าเปิดแผงแล้วพบคลิปน้อยกว่าจำนวนตอนที่หน้าเว็บบอก (เช่น 10 / 18)
  *    สคริปต์จะดึงรายการที่เหลือให้เองหนึ่งครั้งต่อคอลเลกชัน ถ้ายังไม่ครบกด "ดึงรายการทั้งหมด" ซ้ำได้
+ *  - ล้างรายการเมื่อสลับคอลเลกชัน (v1.4.4): ถ้าเปลี่ยนไปเปิดคอลเลกชันอื่นโดยไม่รีเฟรชหน้า
+ *    รายการของคอลเลกชันเก่าจะถูกล้างให้เอง (ไม่ล้างระหว่างกำลังดาวน์โหลด)
  *  - ตั้งรูปแบบชื่อไฟล์เอง (v1.4.0): กดปุ่ม "ตั้งชื่อไฟล์" ในแผง เลือกแบบสำเร็จรูปหรือพิมพ์เอง
  *    ตัวแปร: {mix} ชื่อคอลเลกชัน, {ep} {ep2} {ep3} เลขตอน, {title} ชื่อตอน, {name} ชื่อตอนไม่รวม 第X集, {desc} คำบรรยายเต็ม (ตัดแฮชแท็กออก), {id} รหัสคลิป, {n} ลำดับในรายการ
  *  - ถ้ามีปัญหา กด "คัดลอก log" ในแผง แล้วส่งให้ผู้พัฒนา
@@ -2116,6 +2118,7 @@
   let fetching = false; // กำลังดึงรายการคลิปจาก API (ทั้งแบบกดเองและอัตโนมัติ)
   let autoMix = '';     // mix id ที่ดึงรายการอัตโนมัติไปแล้ว (ทำครั้งเดียวต่อคอลเลกชัน)
   let autoSeq = 0;      // เลขรอบของตัวเฝ้ารอ เปิดแผงใหม่แล้วเริ่มนับใหม่
+  let itemsMix = '';    // mix id ของคอลเลกชันที่รายการใน items เป็นของ
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -2218,6 +2221,7 @@
   }
 
   function ingest(json) {
+    syncMix(); // ถ้าสลับคอลเลกชันแล้ว ล้างรายการเก่าก่อนเพิ่มของใหม่
     let added = 0;
     walk(json, (it) => {
       const id = String(it.aweme_id);
@@ -2334,6 +2338,24 @@
     return m ? m[1] : '';
   }
 
+  // ถ้า URL สลับไปเป็นคอลเลกชันอื่น (หรือเข้าหน้าคอลเลกชันหลังจากอยู่หน้าอื่น) ให้ล้างรายการเก่า
+  // ไม่ล้างระหว่างกำลังดาวน์โหลด รอบถัดไปของตัวตรวจจะล้างให้เมื่อโหลดเสร็จ
+  function syncMix() {
+    const mixId = mixIdFromUrl();
+    if (!mixId || mixId === itemsMix || running) return false;
+    const stale = items.size > 0;
+    itemsMix = mixId;
+    autoMix = '';
+    if (!stale) return false;
+    items.clear();
+    log('สลับคอลเลกชัน ล้างรายการเก่าแล้ว');
+    scheduleRender();
+    if (ui && ui.panel.classList.contains('open')) {
+      setTimeout(() => { if (ui && ui.panel.classList.contains('open')) startAutoWatch(); }, 300);
+    }
+    return true;
+  }
+
   function expectedTotal() {
     const m = /更新至第\s*(\d+)\s*集/.exec(document.body ? document.body.textContent : '');
     return m ? Number(m[1]) : 0;
@@ -2370,6 +2392,7 @@
   // ดึงรายการทั้งหมด (ใช้ทั้งปุ่ม "ดึงรายการทั้งหมด" และการดึงอัตโนมัติ)
   async function loadFullList() {
     if (fetching || running) return;
+    syncMix();
     fetching = true;
     updateButtons();
     try {
@@ -2386,6 +2409,7 @@
   // ถ้าพบคลิปน้อยกว่าจำนวนตอนที่หน้าเว็บบอก (เช่น 10 / 18) ให้ดึงรายการที่เหลือเอง ครั้งเดียวต่อคอลเลกชัน
   function maybeAutoFetch() {
     if (fetching || running) return;
+    syncMix();
     const mixId = mixIdFromUrl();
     if (!mixId || autoMix === mixId) return;
     const exp = expectedTotal();
@@ -2734,7 +2758,7 @@
     panel.append(head, bar, nameBox, list, logEl);
     fab.addEventListener('click', () => {
       panel.classList.toggle('open');
-      if (panel.classList.contains('open')) { render(); startAutoWatch(); }
+      if (panel.classList.contains('open')) { syncMix(); render(); startAutoWatch(); }
     });
 
     root.append(style, panel, fab);
@@ -2751,7 +2775,7 @@
     mountUi();
     if (!ui) return;
     ui.panel.classList.toggle('open');
-    if (ui.panel.classList.contains('open')) { render(); startAutoWatch(); }
+    if (ui.panel.classList.contains('open')) { syncMix(); render(); startAutoWatch(); }
   }
 
   if (typeof GM_registerMenuCommand === 'function') {
@@ -2762,6 +2786,8 @@
     scanInlineScripts();
     mountUi();
     log('พร้อมใช้งาน · ' + location.pathname);
+    // หน้าเว็บ Douyin เป็น SPA ที่สลับหน้าโดยไม่โหลดใหม่ จึงตรวจ URL เป็นระยะเพื่อล้างรายการเมื่อสลับคอลเลกชัน
+    setInterval(() => { syncMix(); }, 1000);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
