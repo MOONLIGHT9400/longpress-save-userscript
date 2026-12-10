@@ -2,7 +2,7 @@
 // @name         Long-Press Save & Copy · กดค้างเพื่อบันทึกรูป/คัดลอก
 // @name:th      กดค้างเพื่อบันทึกรูป / คัดลอกข้อความ
 // @namespace    longpress-save-copy
-// @version      1.3.2
+// @version      1.4.0
 // @description  Press and hold on an image, canvas, CSS background or text to save or copy it. Works on pages that block right-click, selection and copying.
 // @description:th กดค้างที่รูปหรือข้อความเพื่อบันทึกรูป คัดลอกรูป คัดลอกลิงก์ หรือคัดลอกข้อความ ใช้ได้แม้เว็บปิดคลิกขวา ปิดการเลือกข้อความ หรือบล็อกการคัดลอก + เพิ่มแผงดาวน์โหลดวิดีโอ Douyin ทีละหลายคลิป (ทำงานเฉพาะบน douyin.com / iesdouyin.com)
 // @homepageURL  https://github.com/MOONLIGHT9400/longpress-save-userscript
@@ -40,6 +40,8 @@
  *  - ทำงานเฉพาะบน douyin.com / iesdouyin.com (เว็บอื่นไม่โหลดส่วนนี้เลย)
  *  - เปิดหน้าคอลเลกชัน (合集) แล้วแตะปุ่ม ⬇ มุมขวาล่าง หรือเมนู Violentmonkey > "แผงดาวน์โหลด Douyin"
  *  - กด "ดึงรายการทั้งหมด" ติ๊กเลือกตอน แล้วกด "ดาวน์โหลดที่เลือก"
+ *  - ตั้งรูปแบบชื่อไฟล์เอง (v1.4.0): กดปุ่ม "ตั้งชื่อไฟล์" ในแผง เลือกแบบสำเร็จรูปหรือพิมพ์เอง
+ *    ตัวแปร: {mix} ชื่อคอลเลกชัน, {ep} {ep2} {ep3} เลขตอน, {title} ชื่อตอน, {id} รหัสคลิป, {n} ลำดับในรายการ
  *  - ถ้ามีปัญหา กด "คัดลอก log" ในแผง แล้วส่งให้ผู้พัฒนา
  *  - ใช้เพื่อเก็บไว้ดูส่วนตัวเท่านั้น โปรดเคารพลิขสิทธิ์ของผู้สร้างผลงาน
  *
@@ -2084,6 +2086,20 @@
   const CONCURRENCY = 2;
   const MAX_PAGES = 60;
 
+  // รูปแบบชื่อไฟล์ (จำค่าไว้ด้วย GM_setValue)
+  const NAME_TPL_DEFAULT = '{mix}_{ep2}_{title}';
+  const NAME_PRESETS = [
+    [NAME_TPL_DEFAULT, 'ค่าเริ่มต้น'],
+    ['EP{ep2}_{title}', 'EP01_ชื่อตอน'],
+    ['{mix}_{ep2}', 'ชื่อเรื่อง_01'],
+    ['{ep3}', '001']
+  ];
+  let nameTpl = NAME_TPL_DEFAULT;
+  try {
+    const saved = typeof GM_getValue === 'function' ? GM_getValue('douyinNameTpl') : '';
+    if (typeof saved === 'string' && saved.trim()) nameTpl = saved;
+  } catch (_) { /* ignore */ }
+
   /* ====================================================================
    * 1. สถานะกลาง + log
    * ==================================================================== */
@@ -2151,11 +2167,30 @@
     return sanitizeName(t) || 'douyin';
   }
 
+  // สร้างชื่อไฟล์จากรูปแบบ เช่น {mix}_{ep2}_{title} (ตัวแปรที่ไม่รู้จักจะคงไว้ตามที่พิมพ์)
+  function buildName(tpl, rec, index) {
+    const ep = Number.isFinite(rec.ep) ? rec.ep : index + 1;
+    const title = sanitizeName(String(rec.desc || '').split(/[「#]/)[0]) || rec.id;
+    const map = {
+      mix: mixName(),
+      ep: String(ep),
+      ep2: String(ep).padStart(2, '0'),
+      ep3: String(ep).padStart(3, '0'),
+      title,
+      id: String(rec.id),
+      n: String(index + 1)
+    };
+    const out = String(tpl).replace(/\{(\w+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(map, k) ? map[k] : m));
+    const clean = out
+      .replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.\s_]+|[.\s_]+$/g, '')
+      .slice(0, 150);
+    return (clean || (mixName() + '_' + rec.id)) + '.mp4';
+  }
+
   function fileNameOf(rec, index) {
-    const num = Number.isFinite(rec.ep) ? rec.ep : index + 1;
-    const title = sanitizeName(String(rec.desc || '').split(/[「#]/)[0]);
-    const head = mixName() + '_' + String(num).padStart(2, '0');
-    return (title ? head + '_' + title : head + '_' + rec.id) + '.mp4';
+    return buildName(nameTpl, rec, index);
   }
 
   function walk(node, cb, depth) {
@@ -2457,6 +2492,12 @@
     '.row .s{flex:none;font-size:12px;color:#9aa0a6;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.row .s.ok{color:#4cd964}.row .s.err{color:#ff6b6b}',
     '.empty{padding:16px 6px;color:#9aa0a6;font-size:13px;line-height:1.6}',
+    '.namebox{display:none;padding:8px 10px;border-bottom:1px solid #2a2d33}',
+    '.namebox.open{display:block}',
+    '.namebox .tpl{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #3a3e46;background:#101215;color:#eee;font-size:14px}',
+    '.namebox .presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}',
+    '.namebox .hint{margin-top:6px;font-size:11px;line-height:1.5;color:#9aa0a6;word-break:break-all}',
+    '.namebox .hint.prev{color:#c6ff00}',
     '.log{margin:0;padding:6px 10px;height:84px;overflow:auto;font:11px/1.45 ui-monospace,monospace;color:#8a9099;background:#101215;white-space:pre-wrap;border-top:1px solid #2a2d33}'
   ].join('');
 
@@ -2586,14 +2627,52 @@
     const btnDl = mkBtn('ดาวน์โหลดที่เลือก (0)', 'main', runQueue);
     const btnStop = mkBtn('หยุด', '', () => { stopFlag = true; log('กำลังหยุดหลังคลิปปัจจุบัน…'); });
     const btnLog = mkBtn('คัดลอก log', '', copyLog);
-    bar.append(btnList, btnAll, btnDl, btnStop, btnLog);
+
+    // แผงตั้งรูปแบบชื่อไฟล์
+    const nameBox = document.createElement('div');
+    nameBox.className = 'namebox';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'tpl';
+    nameInput.value = nameTpl;
+    nameInput.setAttribute('spellcheck', 'false');
+    nameInput.setAttribute('autocomplete', 'off');
+    nameInput.setAttribute('aria-label', 'รูปแบบชื่อไฟล์');
+    // กันปุ่มที่พิมพ์ไม่ให้ไปสั่งทางลัดของหน้าเว็บ
+    ['keydown', 'keyup', 'keypress'].forEach((t) => nameInput.addEventListener(t, (e) => e.stopPropagation()));
+    const namePrev = document.createElement('div');
+    namePrev.className = 'hint prev';
+    const refreshPrev = () => {
+      const rec = sortedItems()[0] || { id: '7000000000000000000', desc: '第1集「ตัวอย่างชื่อตอน」', ep: 1 };
+      namePrev.textContent = 'ตัวอย่าง: ' + buildName(nameInput.value || NAME_TPL_DEFAULT, rec, 0);
+    };
+    const setTpl = (v) => {
+      nameTpl = String(v).trim() ? String(v) : NAME_TPL_DEFAULT;
+      try { if (typeof GM_setValue === 'function') GM_setValue('douyinNameTpl', nameTpl); } catch (_) { /* ignore */ }
+      refreshPrev();
+    };
+    nameInput.addEventListener('input', () => setTpl(nameInput.value));
+    const presets = document.createElement('div');
+    presets.className = 'presets';
+    NAME_PRESETS.forEach((pr) => {
+      presets.append(mkBtn(pr[1], '', () => { nameInput.value = pr[0]; setTpl(pr[0]); }));
+    });
+    const nameHint = document.createElement('div');
+    nameHint.className = 'hint';
+    nameHint.textContent = 'ตัวแปร: {mix} ชื่อคอลเลกชัน · {ep} {ep2} {ep3} เลขตอน · {title} ชื่อตอน · {id} รหัสคลิป · {n} ลำดับในรายการ';
+    nameBox.append(nameInput, presets, nameHint, namePrev);
+    const btnName = mkBtn('ตั้งชื่อไฟล์', '', () => {
+      nameBox.classList.toggle('open');
+      if (nameBox.classList.contains('open')) { nameInput.value = nameTpl; refreshPrev(); }
+    });
+    bar.append(btnList, btnAll, btnDl, btnStop, btnName, btnLog);
 
     const list = document.createElement('div');
     list.className = 'list';
     const logEl = document.createElement('pre');
     logEl.className = 'log';
 
-    panel.append(head, bar, list, logEl);
+    panel.append(head, bar, nameBox, list, logEl);
     fab.addEventListener('click', () => {
       panel.classList.toggle('open');
       if (panel.classList.contains('open')) render();
