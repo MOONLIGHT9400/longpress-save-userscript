@@ -2,7 +2,7 @@
 // @name         Long-Press Save & Copy · กดค้างเพื่อบันทึกรูป/คัดลอก
 // @name:th      กดค้างเพื่อบันทึกรูป / คัดลอกข้อความ
 // @namespace    longpress-save-copy
-// @version      1.4.0
+// @version      1.4.2
 // @description  Press and hold on an image, canvas, CSS background or text to save or copy it. Works on pages that block right-click, selection and copying.
 // @description:th กดค้างที่รูปหรือข้อความเพื่อบันทึกรูป คัดลอกรูป คัดลอกลิงก์ หรือคัดลอกข้อความ ใช้ได้แม้เว็บปิดคลิกขวา ปิดการเลือกข้อความ หรือบล็อกการคัดลอก + เพิ่มแผงดาวน์โหลดวิดีโอ Douyin ทีละหลายคลิป (ทำงานเฉพาะบน douyin.com / iesdouyin.com)
 // @homepageURL  https://github.com/MOONLIGHT9400/longpress-save-userscript
@@ -41,7 +41,7 @@
  *  - เปิดหน้าคอลเลกชัน (合集) แล้วแตะปุ่ม ⬇ มุมขวาล่าง หรือเมนู Violentmonkey > "แผงดาวน์โหลด Douyin"
  *  - กด "ดึงรายการทั้งหมด" ติ๊กเลือกตอน แล้วกด "ดาวน์โหลดที่เลือก"
  *  - ตั้งรูปแบบชื่อไฟล์เอง (v1.4.0): กดปุ่ม "ตั้งชื่อไฟล์" ในแผง เลือกแบบสำเร็จรูปหรือพิมพ์เอง
- *    ตัวแปร: {mix} ชื่อคอลเลกชัน, {ep} {ep2} {ep3} เลขตอน, {title} ชื่อตอน, {id} รหัสคลิป, {n} ลำดับในรายการ
+ *    ตัวแปร: {mix} ชื่อคอลเลกชัน, {ep} {ep2} {ep3} เลขตอน, {title} ชื่อตอน, {name} ชื่อตอนไม่รวม 第X集, {desc} คำบรรยายเต็ม (ตัดแฮชแท็กออก), {id} รหัสคลิป, {n} ลำดับในรายการ
  *  - ถ้ามีปัญหา กด "คัดลอก log" ในแผง แล้วส่งให้ผู้พัฒนา
  *  - ใช้เพื่อเก็บไว้ดูส่วนตัวเท่านั้น โปรดเคารพลิขสิทธิ์ของผู้สร้างผลงาน
  *
@@ -2089,9 +2089,11 @@
   // รูปแบบชื่อไฟล์ (จำค่าไว้ด้วย GM_setValue)
   const NAME_TPL_DEFAULT = '{mix}_{ep2}_{title}';
   const NAME_PRESETS = [
-    [NAME_TPL_DEFAULT, 'ค่าเริ่มต้น'],
-    ['EP{ep2}_{title}', 'EP01_ชื่อตอน'],
+    [NAME_TPL_DEFAULT, 'ค่าเริ่มต้น (มี 第X集)'],
+    ['EP{ep2}_{name}', 'EP01_ชื่อตอน'],
+    ['{mix}_{ep2}_{name}', 'ชื่อเรื่อง_01_ชื่อตอน'],
     ['{mix}_{ep2}', 'ชื่อเรื่อง_01'],
+    ['{mix}_{ep2}_{desc}', 'ชื่อเรื่อง_01_คำบรรยายเต็ม'],
     ['{ep3}', '001']
   ];
   let nameTpl = NAME_TPL_DEFAULT;
@@ -2171,12 +2173,18 @@
   function buildName(tpl, rec, index) {
     const ep = Number.isFinite(rec.ep) ? rec.ep : index + 1;
     const title = sanitizeName(String(rec.desc || '').split(/[「#]/)[0]) || rec.id;
+    // ชื่อตอนที่ตัดคำนำหน้า เช่น "第一集：" ออก
+    const name = sanitizeName(String(rec.desc || '').split(/[「#]/)[0]
+      .replace(/^\s*第?\s*(?:[0-9]+|[零一二三四五六七八九十百]+)\s*集\s*[:：\-—、.\s]*/, '')) || title;
+    const fullDesc = sanitizeName(String(rec.desc || '').replace(/#[^\s#]+/g, ' ')) || rec.id;
     const map = {
       mix: mixName(),
       ep: String(ep),
       ep2: String(ep).padStart(2, '0'),
       ep3: String(ep).padStart(3, '0'),
       title,
+      name,
+      desc: fullDesc,
       id: String(rec.id),
       n: String(index + 1)
     };
@@ -2481,6 +2489,9 @@
     '.panel.open{display:flex}',
     '.head{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;font-weight:600;border-bottom:1px solid #2a2d33}',
     '.head small{font-weight:400;color:#9aa0a6}',
+    '.panel{font-size:14px;line-height:1.4}',
+    '.head{font-size:15px}',
+    '.head small{font-size:12px}',
     '.bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px;border-bottom:1px solid #2a2d33}',
     'button.b{border:0;border-radius:8px;padding:8px 10px;font-size:13px;background:#2a2d33;color:#eee}',
     'button.b.main{background:#fe2c55;color:#fff}',
@@ -2659,7 +2670,7 @@
     });
     const nameHint = document.createElement('div');
     nameHint.className = 'hint';
-    nameHint.textContent = 'ตัวแปร: {mix} ชื่อคอลเลกชัน · {ep} {ep2} {ep3} เลขตอน · {title} ชื่อตอน · {id} รหัสคลิป · {n} ลำดับในรายการ';
+    nameHint.textContent = 'ตัวแปร: {mix} ชื่อคอลเลกชัน · {ep} {ep2} {ep3} เลขตอน · {title} ชื่อตอนเต็ม · {name} ชื่อตอนไม่รวม 第X集 · {desc} คำบรรยายเต็ม · {id} รหัสคลิป · {n} ลำดับในรายการ';
     nameBox.append(nameInput, presets, nameHint, namePrev);
     const btnName = mkBtn('ตั้งชื่อไฟล์', '', () => {
       nameBox.classList.toggle('open');
