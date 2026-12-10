@@ -2,7 +2,7 @@
 // @name         Long-Press Save & Copy · กดค้างเพื่อบันทึกรูป/คัดลอก
 // @name:th      กดค้างเพื่อบันทึกรูป / คัดลอกข้อความ
 // @namespace    longpress-save-copy
-// @version      1.4.2
+// @version      1.4.3
 // @description  Press and hold on an image, canvas, CSS background or text to save or copy it. Works on pages that block right-click, selection and copying.
 // @description:th กดค้างที่รูปหรือข้อความเพื่อบันทึกรูป คัดลอกรูป คัดลอกลิงก์ หรือคัดลอกข้อความ ใช้ได้แม้เว็บปิดคลิกขวา ปิดการเลือกข้อความ หรือบล็อกการคัดลอก + เพิ่มแผงดาวน์โหลดวิดีโอ Douyin ทีละหลายคลิป (ทำงานเฉพาะบน douyin.com / iesdouyin.com)
 // @homepageURL  https://github.com/MOONLIGHT9400/longpress-save-userscript
@@ -40,6 +40,8 @@
  *  - ทำงานเฉพาะบน douyin.com / iesdouyin.com (เว็บอื่นไม่โหลดส่วนนี้เลย)
  *  - เปิดหน้าคอลเลกชัน (合集) แล้วแตะปุ่ม ⬇ มุมขวาล่าง หรือเมนู Violentmonkey > "แผงดาวน์โหลด Douyin"
  *  - กด "ดึงรายการทั้งหมด" ติ๊กเลือกตอน แล้วกด "ดาวน์โหลดที่เลือก"
+ *  - ดึงรายการครบอัตโนมัติ (v1.4.3): ถ้าเปิดแผงแล้วพบคลิปน้อยกว่าจำนวนตอนที่หน้าเว็บบอก (เช่น 10 / 18)
+ *    สคริปต์จะดึงรายการที่เหลือให้เองหนึ่งครั้งต่อคอลเลกชัน ถ้ายังไม่ครบกด "ดึงรายการทั้งหมด" ซ้ำได้
  *  - ตั้งรูปแบบชื่อไฟล์เอง (v1.4.0): กดปุ่ม "ตั้งชื่อไฟล์" ในแผง เลือกแบบสำเร็จรูปหรือพิมพ์เอง
  *    ตัวแปร: {mix} ชื่อคอลเลกชัน, {ep} {ep2} {ep3} เลขตอน, {title} ชื่อตอน, {name} ชื่อตอนไม่รวม 第X集, {desc} คำบรรยายเต็ม (ตัดแฮชแท็กออก), {id} รหัสคลิป, {n} ลำดับในรายการ
  *  - ถ้ามีปัญหา กด "คัดลอก log" ในแผง แล้วส่งให้ผู้พัฒนา
@@ -2111,6 +2113,9 @@
   let running = false;
   let stopFlag = false;
   let renderTimer = 0;
+  let fetching = false; // กำลังดึงรายการคลิปจาก API (ทั้งแบบกดเองและอัตโนมัติ)
+  let autoMix = '';     // mix id ที่ดึงรายการอัตโนมัติไปแล้ว (ทำครั้งเดียวต่อคอลเลกชัน)
+  let autoSeq = 0;      // เลขรอบของตัวเฝ้ารอ เปิดแผงใหม่แล้วเริ่มนับใหม่
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -2362,6 +2367,54 @@
     if (!total && !items.size) log('API ไม่คืนรายการ อาจต้องเลื่อนหน้าให้เว็บโหลดเอง');
   }
 
+  // ดึงรายการทั้งหมด (ใช้ทั้งปุ่ม "ดึงรายการทั้งหมด" และการดึงอัตโนมัติ)
+  async function loadFullList() {
+    if (fetching || running) return;
+    fetching = true;
+    updateButtons();
+    try {
+      scanInlineScripts();
+      await fetchAllFromApi();
+    } catch (e) {
+      log('ดึงรายการไม่สำเร็จ: ' + e.message);
+    } finally {
+      fetching = false;
+      render();
+    }
+  }
+
+  // ถ้าพบคลิปน้อยกว่าจำนวนตอนที่หน้าเว็บบอก (เช่น 10 / 18) ให้ดึงรายการที่เหลือเอง ครั้งเดียวต่อคอลเลกชัน
+  function maybeAutoFetch() {
+    if (fetching || running) return;
+    const mixId = mixIdFromUrl();
+    if (!mixId || autoMix === mixId) return;
+    const exp = expectedTotal();
+    if (!exp) return; // ยังไม่รู้จำนวนตอนทั้งหมด (ข้อความอาจยังโหลดไม่ครบ) รอบถัดไปจะลองใหม่
+    autoMix = mixId;
+    if (items.size >= exp) return;
+    log('พบ ' + items.size + ' / ' + exp + ' คลิป กำลังดึงรายการที่เหลืออัตโนมัติ');
+    loadFullList().then(() => {
+      const n = items.size;
+      if (n >= exp) log('ดึงรายการครบแล้ว ' + n + ' / ' + exp + ' คลิป');
+      else log('ดึงได้ ' + n + ' / ' + exp + ' คลิป ถ้ายังไม่ครบ ลองเลื่อนหน้าให้เว็บโหลดเพิ่ม หรือกด "ดึงรายการทั้งหมด" อีกครั้ง');
+    });
+  }
+
+  // เปิดแผงแล้วเฝ้าดูสักครู่ เพราะข้อความ "更新至第N集" ของหน้าเว็บอาจโหลดช้ากว่าแผง
+  function startAutoWatch() {
+    const seq = ++autoSeq;
+    let tries = 0;
+    const step = () => {
+      if (seq !== autoSeq || !ui || !ui.panel.classList.contains('open')) return;
+      const mixId = mixIdFromUrl();
+      if (!mixId || autoMix === mixId) return;
+      maybeAutoFetch();
+      if (autoMix === mixId) return;
+      if (++tries < 8) setTimeout(step, 1500);
+    };
+    step();
+  }
+
   async function resolveUrls(rec) {
     if (!rec.urls.length) {
       const html = (await gm('https://www.iesdouyin.com/share/video/' + rec.id + '/', {
@@ -2534,11 +2587,11 @@
     const all = Array.from(items.values());
     const sel = all.filter((r) => r.selected && r.status !== 'done').length;
     ui.btnDl.textContent = 'ดาวน์โหลดที่เลือก (' + sel + ')';
-    ui.btnDl.disabled = running || sel === 0;
+    ui.btnDl.disabled = running || fetching || sel === 0;
     ui.btnStop.disabled = !running;
-    ui.btnList.disabled = running;
+    ui.btnList.disabled = running || fetching;
     const exp = expectedTotal();
-    ui.count.textContent = 'พบ ' + all.length + (exp ? ' / ' + exp : '') + ' คลิป';
+    ui.count.textContent = 'พบ ' + all.length + (exp ? ' / ' + exp : '') + ' คลิป' + (fetching ? ' · กำลังดึง…' : '');
   }
 
   function render() {
@@ -2623,12 +2676,7 @@
       b.addEventListener('click', fn);
       return b;
     };
-    const btnList = mkBtn('ดึงรายการทั้งหมด', '', async () => {
-      btnList.disabled = true;
-      scanInlineScripts();
-      await fetchAllFromApi();
-      render();
-    });
+    const btnList = mkBtn('ดึงรายการทั้งหมด', '', () => { loadFullList(); });
     const btnAll = mkBtn('เลือกทั้งหมด', '', () => {
       const all = Array.from(items.values());
       const anyOff = all.some((r) => !r.selected);
@@ -2686,7 +2734,7 @@
     panel.append(head, bar, nameBox, list, logEl);
     fab.addEventListener('click', () => {
       panel.classList.toggle('open');
-      if (panel.classList.contains('open')) render();
+      if (panel.classList.contains('open')) { render(); startAutoWatch(); }
     });
 
     root.append(style, panel, fab);
@@ -2703,7 +2751,7 @@
     mountUi();
     if (!ui) return;
     ui.panel.classList.toggle('open');
-    if (ui.panel.classList.contains('open')) render();
+    if (ui.panel.classList.contains('open')) { render(); startAutoWatch(); }
   }
 
   if (typeof GM_registerMenuCommand === 'function') {
