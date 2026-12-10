@@ -1,1 +1,0 @@
-# longpress-save-userscript
