@@ -2,7 +2,7 @@
 // @name         Long-Press Save & Copy · กดค้างเพื่อบันทึกรูป/คัดลอก
 // @name:th      กดค้างเพื่อบันทึกรูป / คัดลอกข้อความ
 // @namespace    longpress-save-copy
-// @version      1.3.1
+// @version      1.3.2
 // @description  Press and hold on an image, canvas, CSS background or text to save or copy it. Works on pages that block right-click, selection and copying.
 // @description:th กดค้างที่รูปหรือข้อความเพื่อบันทึกรูป คัดลอกรูป คัดลอกลิงก์ หรือคัดลอกข้อความ ใช้ได้แม้เว็บปิดคลิกขวา ปิดการเลือกข้อความ หรือบล็อกการคัดลอก + เพิ่มแผงดาวน์โหลดวิดีโอ Douyin ทีละหลายคลิป (ทำงานเฉพาะบน douyin.com / iesdouyin.com)
 // @homepageURL  https://github.com/MOONLIGHT9400/longpress-save-userscript
@@ -620,6 +620,13 @@
     return b.length > 21 && ascii(b, 12, 16) === 'VP8X' && (b[20] & 0x02) !== 0;
   }
 
+  // ข้อมูลที่ได้เป็นหน้า HTML / JSON (เช่นหน้า error หรือหน้าแทนที่จากระบบกัน hotlink) ไม่ใช่รูป
+  function looksLikeText(b) {
+    const head = ascii(b, 0, 1000).replace(/^\s+/, '').toLowerCase();
+    if (head.indexOf('<svg') !== -1) return false;
+    return /^(<!doctype|<html|<head|<body|\{|\[)/.test(head);
+  }
+
   const EXT_BY_MIME = {
     'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif',
     'image/heic': 'heic', 'image/bmp': 'bmp', 'image/x-icon': 'ico', 'image/svg+xml': 'svg'
@@ -643,6 +650,16 @@
     const mime = mimeFromUrl(url);
     const ext = EXT_BY_MIME[mime];
     return ext ? ext.toUpperCase() : '';
+  }
+
+  // นามสกุลไฟล์จาก URL (ใช้เมื่อเดาชนิดไฟล์จากเนื้อไฟล์ไม่ได้ แทนที่จะลงท้าย .bin)
+  function extFromUrl(url) {
+    if (!url || /^(data|blob):/i.test(url)) return '';
+    try {
+      const p = new URL(url, location.href).pathname.split('~')[0];
+      const e = /\.([a-z0-9]{2,5})$/i.exec(p);
+      return e ? e[1].toLowerCase() : '';
+    } catch (_) { return ''; }
   }
 
   function dataUrlToBytes(url) {
@@ -747,7 +764,9 @@
       }
       default: {
         const bytes = await fetchBytes(item.url);
-        const mime = sniffType(bytes) || mimeFromUrl(item.url) || 'application/octet-stream';
+        const sniffed = sniffType(bytes);
+        if (!sniffed && looksLikeText(bytes)) throw new Error('เซิร์ฟเวอร์ส่งหน้าเว็บหรือข้อความมาแทนรูป');
+        const mime = sniffed || mimeFromUrl(item.url) || 'application/octet-stream';
         return { blob: new Blob([bytes], { type: mime }), mime, bytes };
       }
     }
@@ -835,7 +854,7 @@
         type = out.type;
       } catch (e) { log('transcode failed, keeping original', e); }
     }
-    const name = buildFilename(item, EXT_BY_MIME[type] || 'bin');
+    const name = buildFilename(item, EXT_BY_MIME[type] || extFromUrl(item.url) || 'bin');
     triggerDownload(out, name);
     return name;
   }
@@ -1979,11 +1998,16 @@
   function registerMenus() {
     if (!IS_TOP || typeof GM_registerMenuCommand !== 'function') return;
     for (const h of menuHandles) {
-      try { if (typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(h); } catch (_) { /* ignore */ }
+      try {
+        if (typeof GM_unregisterMenuCommand !== 'function') break;
+        // Violentmonkey บางเวอร์ชันใช้ id ที่ได้ตอนลงทะเบียน บางเวอร์ชันใช้ชื่อเมนู จึงลองทั้งสองแบบ
+        if (h.handle !== undefined) GM_unregisterMenuCommand(h.handle);
+        if (h.handle !== h.label) GM_unregisterMenuCommand(h.label);
+      } catch (_) { /* ignore */ }
     }
     menuHandles = [];
     const add = (label, fn) => {
-      try { menuHandles.push(GM_registerMenuCommand(label, fn)); } catch (_) { /* ignore */ }
+      try { menuHandles.push({ label, handle: GM_registerMenuCommand(label, fn) }); } catch (_) { /* ignore */ }
     };
     const refresh = (msg) => { registerMenus(); if (msg) toast(msg); };
 
@@ -2135,6 +2159,7 @@
   }
 
   function walk(node, cb, depth) {
+    depth = depth || 0;
     if (!node || typeof node !== 'object' || depth > 14) return;
     if (Array.isArray(node)) {
       for (const x of node) walk(x, cb, depth + 1);
@@ -2207,7 +2232,11 @@
           const a0 = arguments[0];
           const url = typeof a0 === 'string' ? a0 : (a0 && a0.url) || '';
           if (wanted(url)) {
-            p.then((r) => r.clone().text()).then((t) => ingestText(t, 'fetch')).catch(() => {});
+            p.then((r) => {
+              const ct = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
+              if (!r.ok || (ct && !/json|text|javascript/i.test(ct))) return '';
+              return r.clone().text();
+            }).then((t) => ingestText(t, 'fetch')).catch(() => {});
           }
         } catch (_) { /* ignore */ }
         return p;
@@ -2321,10 +2350,8 @@
     setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 30000);
   }
 
-  async function downloadOne(rec, index) {
-    rec.status = 'resolving'; rec.pct = 0; rec.err = '';
-    renderRow(rec);
-    const urls = await resolveUrls(rec);
+  // ลองโหลดจากลิงก์ที่ได้มาทีละลิงก์ จนกว่าจะสำเร็จ
+  async function tryUrls(rec, index, urls) {
     let lastErr = null;
     for (const u of urls) {
       try {
@@ -2353,6 +2380,22 @@
       }
     }
     throw lastErr || new Error('โหลดไม่สำเร็จ');
+  }
+
+  async function downloadOne(rec, index) {
+    rec.status = 'resolving'; rec.pct = 0; rec.err = '';
+    renderRow(rec);
+    const urls = await resolveUrls(rec);
+    try {
+      await tryUrls(rec, index, urls);
+    } catch (e) {
+      // ลิงก์จากรายการอาจหมดอายุ จึงขอลิงก์ใหม่จากหน้าแชร์อีกหนึ่งครั้ง
+      log('ขอลิงก์ใหม่ (' + rec.id + '): ' + e.message);
+      rec.urls = [];
+      rec.status = 'resolving'; rec.pct = 0;
+      renderRow(rec);
+      await tryUrls(rec, index, await resolveUrls(rec));
+    }
   }
 
   async function runQueue() {
